@@ -1,0 +1,52 @@
+name: GitOps exam
+on:
+  push:
+    branches: [lab/verification]
+
+permissions:
+  contents: write
+jobs:
+  experiment:
+    if: github.actor == github.repository_owner
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: tools
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          ref: main
+          path: main
+      - name: Start single-node cluster
+        run: bash tools/lab/cluster.sh
+      - name: Monitor kubelet
+        run: |
+          python -m pip install -q playwright
+          docker pull prom/prometheus:v3.13.5
+          docker pull grafana/grafana:13.2.4-ubuntu
+          k3d image import -c devops15 prom/prometheus:v3.13.5 grafana/grafana:13.2.4-ubuntu
+          kubectl --context k3d-devops15 apply -f tools/lab/DEV_16_monitoring.yml
+          kubectl -n monitoring16 rollout status deployment/prometheus --timeout=300s
+          kubectl -n monitoring16 rollout status deployment/grafana --timeout=300s
+          kubectl -n monitoring16 get pods
+      - name: Exercise automatic sync and recovery
+        run: |
+          kubectl -n monitoring16 port-forward --address 127.0.0.1 svc/prometheus 9090:9090 >/tmp/prom.log 2>&1 &
+          kubectl -n monitoring16 port-forward --address 127.0.0.1 svc/grafana 3000:3000 >/tmp/graf.log 2>&1 &
+          sleep 32
+          curl -fsSG http://127.0.0.1:9090/api/v1/query --data-urlencode 'query=up{job="kubelet"}'
+          echo
+          bash tools/lab/experiment.sh 16
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: exam
+          path: evidence/
+      - name: Inspect cluster
+        if: always()
+        run: |
+          kubectl get pods -A
+          kubectl get events -n argocd --sort-by=.lastTimestamp | tail -10
+          k3d cluster stop devops15
